@@ -3,12 +3,19 @@ let residualChart = null;
 let currentResultId = null;
 let currentDatasetId = null;
 let isDirty = false;
+let qualityCheckTimer = null;
+let hasFitted = false;
 
 const modelTypeLabels = {
   linear: '线性模型',
   exponential: '指数模型',
   quadratic: '二次曲线'
 };
+
+function getGradeColor(grade) {
+  const colors = { A: '#10b981', B: '#3b82f6', C: '#f59e0b', D: '#f97316', E: '#ef4444' };
+  return colors[grade] || '#94a3b8';
+}
 
 function showToast(message, type = 'info') {
   const toast = document.getElementById('toast');
@@ -199,9 +206,13 @@ function addDataRow(x = '', y = '') {
     tr.remove();
     updateRowNumbers();
     markDirty();
+    checkQualityRealtime();
   });
   tr.querySelectorAll('input').forEach(input => {
-    input.addEventListener('input', markDirty);
+    input.addEventListener('input', () => {
+      markDirty();
+      checkQualityRealtime();
+    });
   });
   tbody.appendChild(tr);
 }
@@ -221,17 +232,29 @@ function clearDataTable() {
   }
   currentDatasetId = null;
   currentResultId = null;
+  hasFitted = false;
   clearDirty();
   resetDisplay();
+  setTimeout(() => checkQualityRealtime(), 100);
 }
 
 function resetDisplay() {
+  hasFitted = false;
   document.getElementById('metricR2').textContent = '—';
   document.getElementById('metricMSE').textContent = '—';
   document.getElementById('metricRMSE').textContent = '—';
   document.getElementById('metricMAE').textContent = '—';
   document.getElementById('eqFormula').textContent = '等待拟合...';
   document.getElementById('outliersSection').style.display = 'none';
+
+  document.getElementById('qualityScoreNumber').textContent = '—';
+  document.getElementById('qualityGradeBadge').textContent = '—';
+  document.getElementById('qualityGradeLabel').textContent = '等待拟合';
+  document.getElementById('qualityScoreRing').style.background = 'conic-gradient(#e2e8f0 0deg, #e2e8f0 360deg)';
+  document.getElementById('qualityGradeBadge').className = 'quality-grade-badge';
+  document.getElementById('qualityGradeBadge').style.background = '#e2e8f0';
+  document.getElementById('qualityGradeBadge').style.color = '#94a3b8';
+  document.getElementById('qualityDetails').style.display = 'none';
 
   if (fitChart) {
     fitChart.data.datasets.forEach(ds => ds.data = []);
@@ -264,6 +287,7 @@ function setTableData(points) {
   points.forEach(p => {
     addDataRow(p.x, p.y);
   });
+  checkQualityRealtime();
 }
 
 function loadSampleData() {
@@ -283,9 +307,38 @@ function loadSampleData() {
   document.getElementById('datasetName').value = '示例实验数据';
   currentDatasetId = null;
   currentResultId = null;
+  hasFitted = false;
   resetDisplay();
   clearDirty();
   showToast('已加载示例数据', 'success');
+  setTimeout(() => checkQualityRealtime(), 100);
+}
+
+async function checkQualityRealtime() {
+  if (hasFitted) return;
+
+  const points = getTableData();
+  const totalRows = document.getElementById('dataTableBody').children.length;
+
+  if (qualityCheckTimer) {
+    clearTimeout(qualityCheckTimer);
+  }
+
+  qualityCheckTimer = setTimeout(async () => {
+    try {
+      const res = await fetch('/api/check-quality', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ points, totalRows })
+      });
+      const quality = await res.json();
+      if (res.ok && !hasFitted) {
+        displayDataQuality(quality);
+      }
+    } catch (err) {
+      // Silently fail for real-time check
+    }
+  }, 300);
 }
 
 async function performFit() {
@@ -297,6 +350,7 @@ async function performFit() {
 
   const modelType = document.querySelector('input[name="modelType"]:checked').value;
   const datasetName = document.getElementById('datasetName').value || '未命名数据集';
+  const totalRows = document.getElementById('dataTableBody').children.length;
 
   const fitBtn = document.getElementById('fitBtn');
   const originalText = fitBtn.textContent;
@@ -307,7 +361,7 @@ async function performFit() {
     const res = await fetch('/api/fit', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ points, modelType, datasetName, datasetId: currentDatasetId })
+      body: JSON.stringify({ points, modelType, datasetName, datasetId: currentDatasetId, totalRows })
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || '拟合失败');
@@ -324,7 +378,67 @@ async function performFit() {
   }
 }
 
+function displayDataQuality(dataQuality) {
+  if (!dataQuality) return;
+
+  const { score, grade, gradeLabel, gradeColor, deductions, suggestions, details, isPreliminary } = dataQuality;
+
+  const ring = document.getElementById('qualityScoreRing');
+  const deg = (score / 100) * 360;
+  ring.style.background = `conic-gradient(${gradeColor} ${deg}deg, #e2e8f0 ${deg}deg)`;
+
+  document.getElementById('qualityScoreNumber').textContent = score;
+
+  const badge = document.getElementById('qualityGradeBadge');
+  badge.textContent = grade;
+  badge.style.background = gradeColor;
+  badge.style.color = 'white';
+
+  document.getElementById('qualityGradeLabel').textContent = gradeLabel;
+
+  const qualityDetails = document.getElementById('qualityDetails');
+  qualityDetails.style.display = 'block';
+
+  const deductionsDiv = document.getElementById('qualityDeductions');
+  const realDeductions = deductions.filter(d => d.deduction > 0);
+  if (realDeductions.length > 0) {
+    deductionsDiv.innerHTML = realDeductions.map(d => `
+      <div class="quality-deduction-item">
+        <span class="deduction-dimension">${d.dimension}</span>
+        <span class="deduction-value">-${d.deduction}分</span>
+        <span class="deduction-detail">${d.detail}</span>
+      </div>
+    `).join('');
+  } else {
+    deductionsDiv.innerHTML = '<div class="quality-no-issue">✅ 无扣分项，数据质量优秀</div>';
+  }
+
+  const suggestionsDiv = document.getElementById('qualitySuggestions');
+  if (suggestions.length > 0) {
+    suggestionsDiv.innerHTML = suggestions.map(s => `
+      <div class="quality-suggestion-item">💡 ${s}</div>
+    `).join('');
+  } else {
+    suggestionsDiv.innerHTML = '<div class="quality-no-issue">✅ 数据质量良好，无需改进</div>';
+  }
+
+  const metricsDetailDiv = document.getElementById('qualityMetricsDetail');
+  const preliminaryTag = isPreliminary ? '<span style="font-size:10px;background:#e0e7ff;color:#4f46e5;padding:1px 6px;border-radius:4px;margin-left:6px;">录入预评估</span>' : '<span style="font-size:10px;background:#d1fae5;color:#047857;padding:1px 6px;border-radius:4px;margin-left:6px;">拟合完整评估</span>';
+  metricsDetailDiv.innerHTML = `
+    <div class="quality-metric-row" style="font-weight:600;margin-bottom:6px;">
+      <span>评估类型</span><span>${preliminaryTag}</span>
+    </div>
+    <div class="quality-metric-row"><span>数据点数</span><span>${details.pointCount}</span></div>
+    <div class="quality-metric-row"><span>X覆盖范围</span><span>${details.xRange.toFixed(4)}</span></div>
+    <div class="quality-metric-row"><span>X范围/均值比</span><span>${(details.xRangeRatio * 100).toFixed(1)}%</span></div>
+    <div class="quality-metric-row"><span>重复X值数</span><span>${details.duplicateXCount}</span></div>
+    <div class="quality-metric-row"><span>${isPreliminary ? '疑似异常点数' : '异常点数'}</span><span>${details.outlierCount}</span></div>
+    <div class="quality-metric-row"><span>${isPreliminary ? '疑似异常点比例' : '异常点比例'}</span><span>${(details.outlierRatio * 100).toFixed(1)}%</span></div>
+  `;
+}
+
 function displayFitResult(result) {
+  hasFitted = true;
   document.getElementById('metricR2').textContent = result.metrics.rSquared.toFixed(6);
   document.getElementById('metricMSE').textContent = result.metrics.mse.toFixed(6);
   document.getElementById('metricRMSE').textContent = result.metrics.rmse.toFixed(6);
@@ -381,6 +495,8 @@ function displayFitResult(result) {
   } else {
     outliersSection.style.display = 'none';
   }
+
+  displayDataQuality(result.dataQuality);
 }
 
 async function loadHistory() {
@@ -394,9 +510,21 @@ async function loadHistory() {
       return;
     }
 
-    historyList.innerHTML = history.map(h => `
+    historyList.innerHTML = history.map(h => {
+      let qualityBadge = '';
+      if (h.dataQuality) {
+        const gradeColor = getGradeColor(h.dataQuality.grade);
+        qualityBadge = `
+          <div class="history-quality-info">
+            <span class="history-quality-badge" style="background:${gradeColor}">${h.dataQuality.grade}</span>
+            <span class="history-quality-score" style="color:${gradeColor}">${h.dataQuality.score}分</span>
+          </div>
+        `;
+      }
+      return `
       <div class="history-item" data-id="${h.id}">
         <div class="history-title">${h.datasetName}</div>
+        ${qualityBadge}
         <span class="history-model">${modelTypeLabels[h.modelType] || h.modelType}</span>
         <div class="history-meta">
           <span>${h.pointsCount} 个点 · R²=${h.metrics.rSquared.toFixed(4)}</span>
@@ -407,7 +535,8 @@ async function loadHistory() {
           <button class="btn-delete" onclick="deleteHistoryItem('${h.id}')">删除</button>
         </div>
       </div>
-    `).join('');
+    `;
+    }).join('');
   } catch (err) {
     console.error('加载历史失败:', err);
   }
@@ -425,6 +554,7 @@ async function loadHistoryItem(id) {
     displayFitResult(data);
     currentResultId = id;
     currentDatasetId = data.datasetId || null;
+    hasFitted = true;
     clearDirty();
     showToast('已加载历史记录', 'success');
   } catch (err) {
@@ -542,9 +672,11 @@ async function loadDataset(id) {
     setTableData(dataset.points);
     currentDatasetId = id;
     currentResultId = null;
+    hasFitted = false;
     resetDisplay();
     clearDirty();
     showToast('已加载数据集', 'success');
+    setTimeout(() => checkQualityRealtime(), 100);
   } catch (err) {
     showToast(err.message, 'error');
   }
@@ -582,6 +714,7 @@ function initEventListeners() {
   document.getElementById('addRowBtn').addEventListener('click', () => {
     addDataRow();
     markDirty();
+    checkQualityRealtime();
   });
   document.getElementById('clearDataBtn').addEventListener('click', () => {
     if (confirm('确定清空所有数据吗？')) clearDataTable();

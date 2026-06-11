@@ -89,6 +89,35 @@
             </div>
           </div>
         </div>
+
+        <div class="panel-section" id="qualityPanelSection">
+          <h2>🎯 数据质量评分</h2>
+          <div id="qualityPanel" class="quality-panel">
+            <div class="quality-score-area">
+              <div class="quality-score-ring" id="qualityScoreRing">
+                <span class="quality-score-number" id="qualityScoreNumber">—</span>
+              </div>
+              <div class="quality-grade-area">
+                <span class="quality-grade-badge" id="qualityGradeBadge">—</span>
+                <span class="quality-grade-label" id="qualityGradeLabel">等待拟合</span>
+              </div>
+            </div>
+            <div class="quality-details" id="qualityDetails" style="display:none;">
+              <div class="quality-detail-section">
+                <h4 class="quality-detail-title">📋 扣分原因</h4>
+                <div id="qualityDeductions" class="quality-deductions"></div>
+              </div>
+              <div class="quality-detail-section">
+                <h4 class="quality-detail-title">💡 改进建议</h4>
+                <div id="qualitySuggestions" class="quality-suggestions"></div>
+              </div>
+              <div class="quality-detail-section">
+                <h4 class="quality-detail-title">📊 质量明细</h4>
+                <div id="qualityMetricsDetail" class="quality-metrics-detail"></div>
+              </div>
+            </div>
+          </div>
+        </div>
       </aside>
 
       <main class="center-panel">
